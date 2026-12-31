@@ -1,10 +1,15 @@
 """API endpoint and authentication tests."""
 
-from fastapi.testclient import TestClient
+import os
 
-from app.config import Settings
-from app.database import Database
-from app.main import create_app
+# Ensure unit tests never connect to a real DATABASE_URL from a local .env file.
+os.environ["DATABASE_URL"] = ""
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.config import Settings  # noqa: E402
+from app.database import Database  # noqa: E402
+from app.main import create_app  # noqa: E402
 
 
 def _make_client(tmp_path, api_key: str = ""):

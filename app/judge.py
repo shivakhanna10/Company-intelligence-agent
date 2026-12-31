@@ -10,6 +10,7 @@ Turns collected public signals into a structured JSON verdict:
 
 import json
 import re
+import time
 from typing import Any
 
 VALID_FIT_CALLS = {
@@ -235,14 +236,30 @@ def judge_company(
     client = genai.Client(api_key=api_key)
     prompt = _build_prompt(company, signals)
 
-    response = client.models.generate_content(
-        model=model_name,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            temperature=0.2,
-            response_mime_type="application/json",
-        ),
-    )
+    # Retry temporary provider spikes (HTTP 429 rate limit or 503 overload).
+    response = None
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                ),
+            )
+            break
+        except Exception as exc:
+            last_error = exc
+            msg = str(exc)
+            is_retryable = any(code in msg for code in ("503", "429", "UNAVAILABLE", "overloaded"))
+            if not is_retryable or attempt == 2:
+                raise
+            time.sleep(3 * (attempt + 1))
+
+    if response is None:
+        raise last_error or RuntimeError("Gemini returned no response.")
 
     raw_text = response.text or ""
     parsed = _parse_json_object(raw_text)

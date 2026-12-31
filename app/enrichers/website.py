@@ -207,7 +207,10 @@ def fetch_website_signal(
         from playwright.sync_api import sync_playwright
 
         with sync_playwright() as p:
-            own_browser = p.chromium.launch(headless=True)
+            own_browser = p.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-dev-shm-usage"],
+            )
             try:
                 return _scrape_with_browser(clean_url, own_browser, timeout_ms)
             finally:

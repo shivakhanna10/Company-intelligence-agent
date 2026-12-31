@@ -82,8 +82,19 @@ def _open_shared_browser():
     from playwright.sync_api import sync_playwright
 
     pw = sync_playwright().start()
-    browser = pw.chromium.launch(headless=True)
-    return pw, browser
+    try:
+        browser = pw.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"],
+        )
+        return pw, browser
+    except Exception:
+        # Always stop Playwright if launch fails so no event loop leaks onto this thread.
+        try:
+            pw.stop()
+        except Exception:
+            pass
+        raise
 
 
 def run_pipeline(
