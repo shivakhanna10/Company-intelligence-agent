@@ -1,8 +1,10 @@
 # Company Intelligence Agent
 
-An automated end-to-end company-intelligence pipeline built for the **LH2 AI Labs — Founder's Office (Automation Intern)** task.
+An automated pipeline built for the **LH2 AI Labs — Founder's Office (Automation Intern)** task.
 
-Companies go into a **Google Sheet**, the agent enriches them with **three independent public signals** (including real Playwright browser automation), saves everything to a **real database** without duplicates, asks **Gemini** for a **grounded, structured verdict**, syncs the verdict back into the Sheet, and keeps itself running on a schedule.
+Companies go into a **Google Sheet**, the agent pulls **3 independent public signals** (including real Playwright browser automation), saves everything to **Neon PostgreSQL**, asks **Gemini** for a grounded verdict, writes it back into the Sheet, and runs automatically on a schedule.
+
+**Live App:** https://company-intelligence-agent-c4g8.onrender.com/
 
 ---
 
@@ -10,173 +12,98 @@ Companies go into a **Google Sheet**, the agent enriches them with **three indep
 
 ```mermaid
 flowchart LR
-    Sheet["Google Sheet<br/>(Source)"] -->|Read new rows| Pipeline["Python Pipeline<br/>(app/pipeline.py)"]
-    Pipeline --> PW["Playwright Chromium<br/>(Public Website)"]
-    Pipeline --> HN["Hacker News API<br/>(Community Signal)"]
-    Pipeline --> GH["GitHub REST API<br/>(Dev Footprint)"]
-    PW & HN & GH --> DB["PostgreSQL / SQLite<br/>(Idempotent Upserts)"]
-    DB --> Judge["Gemini LLM Judge<br/>(+ Grounding Guardrails)"]
-    Judge --> DB
-    Judge -->|Authenticated write| Sheet
-    Scheduler["APScheduler<br/>(In-App Cron)"] --> Pipeline
-    GHA["GitHub Actions<br/>(Every 6h)"] -->|POST /api/run| API["FastAPI + Dashboard<br/>(Render Python Service)"]
+    Sheet["Google Sheet"] -->|New rows| Pipeline["Python Pipeline"]
+    Pipeline --> PW["Playwright<br/>(Public Website)"]
+    Pipeline --> HN["Hacker News API"]
+    Pipeline --> GH["GitHub API"]
+    PW & HN & GH --> DB["Neon PostgreSQL"]
+    DB --> LLM["Gemini LLM Judge<br/>(+ Guardrails)"]
+    LLM --> DB
+    LLM -->|Sync back| Sheet
+    GHA["GitHub Actions<br/>(Every 6h)"] -->|POST /api/run| API["FastAPI + Dashboard"]
     API --> Pipeline
-    API --> DB
 ```
 
 ---
 
 ## Definition of "Fit"
 
-We evaluate companies for relevance to an **AI / B2B software automation team** with a verifiable public product:
+Target profile: **B2B software, AI, or developer-tool companies** with a live public product and verifiable traction.
 
-| Verdict | Meaning |
+| Fit Call | Meaning |
 | --- | --- |
-| **Strong Fit** | Clear B2B software, AI, or developer-tool product with a live public website (pricing, docs, or clear product framing) **and** at least one independent third-party validation signal (Hacker News discussion or relevant GitHub activity). |
-| **Possible Fit** | Relevant technology/product space or promising signals, but missing either clear commercial positioning or independent third-party corroboration. |
-| **Weak Fit** | Outside target profile (e.g., non-tech/local business, unrelated consumer site, parked/empty domain, or inactive product). |
-| **Insufficient Evidence** | Too few reachable signals to judge fairly (e.g., blocked/unreachable site with no public community/dev signals). |
+| **Strong Fit** | Clear B2B/AI/dev-tool product with a live website **and** independent third-party validation (Hacker News or GitHub). |
+| **Possible Fit** | Relevant space or product, but missing clear positioning or third-party validation. |
+| **Weak Fit** | Outside target profile (non-tech, unrelated, empty, or inactive site). |
+| **Insufficient Evidence** | Too few reachable signals to judge fairly. |
 
-### Grounding & Confidence Guardrails
-
-In addition to prompting Gemini to cite only real signals, [`app/judge.py`](app/judge.py) enforces deterministic rules in Python:
-
-- Every evidence claim must match a signal whose status is `ok` (otherwise it is dropped).
-- **0 working signals**: forces `Insufficient Evidence` and caps confidence at `20%` (skips the LLM call).
-- **1 working signal**: caps confidence at `55%` and downgrades `Strong Fit` → `Possible Fit`.
-- **2 working signals**: caps confidence at `80%`.
-- **3 working signals**: allows up to `95%`.
-- Missing valid citations lowers confidence to at most `40%`.
+**Confidence Guardrails (`app/judge.py`):**
+- Claims must trace back to signals with `status = ok`.
+- `0` working signals → `Insufficient Evidence`, confidence capped at **20%**.
+- `1` working signal → confidence capped at **55%**, `Strong Fit` downgraded to `Possible Fit`.
+- `2` working signals → confidence capped at **80%**.
+- `3` working signals → up to **95%**.
 
 ---
 
-## Folder Structure
+## What I Built & Why
 
-```text
-.
-├── .github/workflows/
-│   ├── ci.yml                # Lint (Ruff) + tests (pytest) on every push/PR
-│   └── run-pipeline.yml      # Scheduled workflow calling POST /api/run every 6h
-├── app/
-│   ├── config.py             # Environment variables in one place
-│   ├── database.py           # Plain SQL layer (PostgreSQL prod, SQLite local fallback)
-│   ├── sheets.py             # Google Sheets read + authenticated write-back
-│   ├── enrichers/
-│   │   ├── website.py        # Real Playwright headless Chromium scraper (public pages only)
-│   │   ├── hacker_news.py    # Hacker News Algolia API (no key needed)
-│   │   └── github_signal.py  # GitHub public repository search API
-│   ├── judge.py              # Gemini structured JSON judge + grounding guardrails
-│   ├── pipeline.py           # End-to-end orchestrator with lock & error isolation
-│   └── main.py               # FastAPI server, scheduler, REST API, and dashboard
-├── static/
-│   ├── index.html            # Lightweight single-page dashboard (no build step)
-│   └── styles.css            # Clean minimal styling
-├── tests/                    # Unit & mocked integration tests
-├── render.yaml               # Free-tier Render deployment blueprint (Python runtime)
-├── pyproject.toml            # Ruff and pytest configuration
-├── requirements.txt          # Runtime dependencies
-└── requirements-dev.txt      # Test & lint dependencies
-```
-
----
-
-## Tech Stack (All Free-Tier) — Why Each Choice?
-
-| Layer | Choice | Why I Picked It |
+| Part | Tool | Why |
 | --- | --- | --- |
-| **Language** | Python 3.11 | Readable, simple to explain, and best ecosystem for Playwright + AI + automation. |
-| **Web API & UI** | FastAPI + plain HTML/CSS/JS | Automatic API docs (`/docs`), clean REST endpoints, and zero frontend build step. |
-| **Browser Automation** | Playwright (headless Chromium) | Executes real JavaScript so modern SPAs render properly. Reuses one browser per batch to stay light on free-tier RAM. Never bypasses logins or CAPTCHAs. |
-| **Other Signals** | Hacker News Algolia API + GitHub REST API | Truly independent third-party signals with free public access (no paid data vendors). |
-| **Database** | PostgreSQL (`psycopg2`) with SQLite fallback | Plain, readable SQL (`INSERT ... ON CONFLICT DO UPDATE`). Zero ORM magic. Local dev/tests work immediately with SQLite; production uses free-tier Neon, Supabase, or Render Postgres. |
-| **LLM Judge** | Google Gemini (`gemini-2.5-flash`) | Free tier via Google AI Studio and native JSON output mode. |
-| **Google Sheets** | `gspread` + Service Account | Proper headless authentication that works on cloud hosting and GitHub Actions. Uses `value_input_option="RAW"` to prevent formula injection. |
-| **Scheduling** | APScheduler + GitHub Actions cron | In-app schedule runs continuously when awake; GitHub Actions wakes free-tier hosting and triggers the pipeline automatically every 6 hours. |
-| **Hosting** | Render Native Python (free tier) | Simple direct deployment using `render.yaml` (`pip install` + `playwright install chromium`). |
+| Backend & UI | FastAPI + plain HTML/CSS/JS | Simple, readable, built-in `/docs`, no frontend build step. |
+| Source & Sync | Google Sheets (`gspread` + Service Account) | Picks up new rows without restart; writes back safely using `RAW` values. |
+| Browser Signal | Playwright (headless Chromium) | Real browser automation for JS sites. Skips logins/CAPTCHAs cleanly. |
+| Extra Signals | Hacker News API + GitHub API | Free, independent third-party validation signals. |
+| Database | Neon PostgreSQL (SQLite local fallback) | Plain SQL upserts (`ON CONFLICT DO UPDATE`) prevent duplicate rows. |
+| LLM Judge | Google Gemini (`gemini-3.5-flash-lite`) | Fast free-tier model with JSON output + retry on 429/503. |
+| Hosting | Render (Python runtime, free tier) | Simple live URL with `render.yaml`. |
+| Automation | APScheduler + GitHub Actions | `ci.yml` lints & tests on every push; `run-pipeline.yml` runs every 6h automatically. |
 
 ---
 
-## Google Sheet Setup
+## Failure Handling
 
-Create a Google Sheet and share it (**Editor** access) with your service account's `client_email` (from the JSON key file).
-
-Row 1 headers (created/extended automatically if missing):
-
-- **Input columns (you add):** `company_name`, `website`, `notes`
-- **Output columns (agent writes):** `fit_call`, `confidence`, `evidence`, `reasoning`, `follow_up_question`, `signals_status`, `last_checked`, `status`
-
-New rows added to the Sheet are picked up automatically on the next run without restarting the server. To re-run an existing row, change its `status` cell to `recheck` (or check "Re-check completed rows" in the dashboard).
+- Bad website, timeout, or CAPTCHA → marks `website` as `error`/`blocked` and continues with HN/GitHub.
+- GitHub rate limit → records `error` and continues; confidence guardrail lowers score automatically.
+- Reruns → normalized `company_key` upserts prevent duplicate rows, and `done` rows are skipped unless marked `recheck` or `force=true`.
+- Overlapping runs → protected by a threading lock.
 
 ---
 
 ## Local Setup
 
-### 1. Install dependencies
-
 ```bash
 python -m venv .venv
-# Windows PowerShell:
-.venv\Scripts\Activate.ps1
-# macOS / Linux:
-# source .venv/bin/activate
-
+.venv\Scripts\Activate.ps1       # macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt
 playwright install chromium
 ```
 
-### 2. Configure environment variables
+Copy `.env.example` to `.env` and set:
+- `GOOGLE_SHEET_ID` (share Sheet as **Editor** with the service account `client_email`)
+- `GOOGLE_CREDENTIALS_FILE` (local JSON path) or `GOOGLE_CREDENTIALS_JSON` (cloud)
+- `GEMINI_API_KEY`
+- `DATABASE_URL` (leave empty locally to use SQLite)
+- `PIPELINE_API_KEY` (optional locally, recommended in production)
+- `GITHUB_TOKEN` (optional, avoids GitHub 403 rate limits)
 
-Copy `.env.example` to `.env` and fill in your free-tier keys:
-
-- `GOOGLE_SHEET_ID` — ID from your Sheet URL
-- `GOOGLE_CREDENTIALS_FILE` (local) or `GOOGLE_CREDENTIALS_JSON` (cloud)
-- `GEMINI_API_KEY` — from Google AI Studio (free tier)
-- `DATABASE_URL` — optional locally (leave blank to use `data/company_intel.db`)
-
-> Never commit `.env` or your service-account JSON file. Both are ignored in `.gitignore`.
-
-### 3. Run the web server & dashboard
-
+Run locally:
 ```bash
-uvicorn app.main:app --reload
-```
-
-Open `http://127.0.0.1:8000` (dashboard) or `http://127.0.0.1:8000/docs` (Swagger API docs).
-
-You can also run the pipeline once from the command line:
-
-```bash
-python -m app.pipeline
-```
-
-### 4. Run tests & linter
-
-```bash
-ruff check app tests
-pytest
+uvicorn app.main:app --reload    # Dashboard: http://127.0.0.1:8000
+python -m app.pipeline           # Run pipeline once from CLI
+ruff check app tests && pytest   # Lint and run tests
 ```
 
 ---
 
-## Deployment & GitHub Actions Setup
+## Deployment & GitHub Actions
 
-1. Create a free PostgreSQL database on **Neon** or **Supabase** and copy its `DATABASE_URL`.
-2. Push this repo to GitHub (confirm no secrets are committed).
-3. On **Render**, create a new Blueprint / Web Service from this repo (uses `render.yaml` with Render's native Python 3.11 runtime and `PLAYWRIGHT_BROWSERS_PATH=/opt/render/project/src/.ms-playwright`), and set the secret env vars:
-   - `DATABASE_URL`
-   - `GOOGLE_SHEET_ID`
-   - `GOOGLE_CREDENTIALS_JSON` (paste the single-line service account JSON)
-   - `GEMINI_API_KEY`
-   - `PIPELINE_API_KEY` (any random strong secret string)
-4. In GitHub **Settings → Secrets and variables → Actions**, add:
-   - `APP_URL` — your live deployed URL (e.g., `https://company-intelligence-agent.onrender.com`)
-   - `PIPELINE_API_KEY` — the same secret set on Render
+1. Create a free PostgreSQL database on **Neon** (`DATABASE_URL`).
+2. Deploy on **Render** using `render.yaml` (`PLAYWRIGHT_BROWSERS_PATH=/opt/render/project/src/.ms-playwright`).
+3. Add the env vars from `.env.example` on Render (`GOOGLE_CREDENTIALS_JSON` as a single line).
+4. Add two GitHub Actions secrets: `APP_URL` (live Render URL) and `PIPELINE_API_KEY`.
 
-> **Heads-up on native Python hosting:** Render's native Python runtime does not grant `sudo` access for `apt-get`, so if Chromium reports missing OS shared libraries (like `libnss3` or `libgbm`) at runtime, switch to a runtime that ships Chromium's Linux dependencies. Also note the original task brief asks for containerized deployment.
-
-Now:
-- **`.github/workflows/ci.yml`** runs Ruff and pytest on every push.
-- **`.github/workflows/run-pipeline.yml`** calls `POST /api/run` automatically every 6 hours with zero manual clicks.
+**Note:** `render.yaml` uses Render's native Python runtime (not Docker), so Playwright installs during the build step.
 
 ---
 
@@ -185,31 +112,18 @@ Now:
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/` | Web dashboard |
-| `GET` | `/health` | Health check (`status` and active DB backend) |
-| `GET` | `/api/config` | Non-secret setup status flags |
-| `GET` | `/api/companies` | List all companies and verdicts (optional `?fit=Strong+Fit`) |
-| `GET` | `/api/companies/{id}` | Detailed verdict plus all raw fetched signals |
-| `GET` | `/api/runs` | Recent pipeline execution history |
-| `POST` | `/api/run` | Trigger a pipeline run on demand (requires `X-API-Key` if `PIPELINE_API_KEY` is set) |
-
----
-
-## What Happens When Things Fail?
-
-- **Bad URL / timeout / unreachable site:** website signal records `status="error"` and Hacker News + GitHub still run.
-- **CAPTCHA / login wall / HTTP 403:** Playwright detects common challenge/login markers and skips cleanly (`status="blocked"`) without trying to bypass anything.
-- **GitHub rate limit:** records `status="error"` and moves on.
-- **One bad company row:** error is logged and written to that row's `status` cell; remaining rows keep processing.
-- **Reruns:** database uses normalized `company_key` + `ON CONFLICT DO UPDATE` on `companies`, `signals`, and `verdicts`, so rows are never duplicated. Rows already marked `done` are skipped unless `recheck` or `force=true`.
-- **Concurrent triggers:** a threading lock prevents a scheduled tick and manual trigger from overlapping.
+| `GET` | `/health` | Health & DB status |
+| `GET` | `/api/config` | Non-secret config flags |
+| `GET` | `/api/companies` | List verdicts (optional `?fit=Strong+Fit`) |
+| `GET` | `/api/companies/{id}` | Company details + raw signals |
+| `GET` | `/api/runs` | Pipeline run history |
+| `POST` | `/api/run` | Trigger pipeline (`X-API-Key` header if set) |
 
 ---
 
 ## What I'd Change Next
 
-1. **Background job queue** (e.g., Celery / Redis or Postgres job table) so `POST /api/run` returns immediately with a `run_id` for very large sheets (100+ companies).
-2. **Additional signals** such as domain age / WHOIS metadata, public RSS/news feeds, and open-role counts from public careers pages (e.g., Greenhouse/Lever JSON boards).
-3. **Verdict history table** so we can track how a company's fit call and signals change over time rather than keeping only the latest verdict.
-4. **Structured retry with backoff** for temporary Gemini 429 rate-limit responses.
-5. **Email or Slack digest** summarizing newly discovered `Strong Fit` companies after each scheduled run.
-
+- Add a background job queue so `/api/run` returns immediately for large sheets.
+- Store verdict history over time instead of only the latest verdict.
+- Add more signals (news feeds, public job boards) and a Slack/email digest for new `Strong Fit` companies.
+- Use a Dockerfile on hosts that need guaranteed Chromium OS libraries.
