@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Company Intelligence Agent</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div>
+        <h1>Company Intelligence Agent</h1>
+        <p class="subtitle">Google Sheets &rarr; Enrich (Playwright, HN, GitHub) &rarr; Database &rarr; Gemini Verdict &rarr; Sync back</p>
+      </div>
+      <div class="status-pills" id="statusPills"></div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Summary stats -->
+    <section class="stats-grid" id="statsGrid">
+      <div class="stat-card"><span class="stat-label">Total Companies</span><strong id="statTotal">0</strong></div>
+      <div class="stat-card strong"><span class="stat-label">Strong Fit</span><strong id="statStrong">0</strong></div>
+      <div class="stat-card possible"><span class="stat-label">Possible Fit</span><strong id="statPossible">0</strong></div>
+      <div class="stat-card weak"><span class="stat-label">Weak Fit</span><strong id="statWeak">0</strong></div>
+      <div class="stat-card unknown"><span class="stat-label">Insufficient Evidence</span><strong id="statUnknown">0</strong></div>
+    </section>
+
+    <!-- Controls -->
+    <section class="card controls">
+      <div class="controls-left">
+        <label for="fitFilter">Filter by fit:</label>
+        <select id="fitFilter">
+          <option value="">All verdicts</option>
+          <option value="Strong Fit">Strong Fit</option>
+          <option value="Possible Fit">Possible Fit</option>
+          <option value="Weak Fit">Weak Fit</option>
+          <option value="Insufficient Evidence">Insufficient Evidence</option>
+        </select>
+
+        <label class="checkbox-label">
+          <input type="checkbox" id="forceRecheck" />
+          Re-check completed rows
+        </label>
+      </div>
+
+      <div class="controls-right">
+        <input
+          type="password"
+          id="apiKeyInput"
+          placeholder="API Key (X-API-Key)"
+          class="hidden"
+          autocomplete="off"
+        />
+        <button id="refreshBtn" class="btn btn-secondary">Refresh</button>
+        <button id="runBtn" class="btn btn-primary">Run Pipeline Now</button>
+      </div>
+    </section>
+
+    <div id="banner" class="banner hidden"></div>
+
+    <!-- Companies table -->
+    <section class="card">
+      <div class="section-header">
+        <h2>Company Verdicts</h2>
+        <span class="muted" id="companyCount">0 companies</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Company</th>
+              <th>Fit Call</th>
+              <th>Confidence</th>
+              <th>Signals Used</th>
+              <th>Follow-up Question</th>
+              <th>Updated</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="companiesBody">
+            <tr><td colspan="7" class="empty">Loading companies...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Recent runs -->
+    <section class="card">
+      <div class="section-header">
+        <h2>Recent Pipeline Runs</h2>
+        <span class="muted">Scheduled &amp; on-demand executions</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Run</th>
+              <th>Trigger</th>
+              <th>Status</th>
+              <th>Seen</th>
+              <th>Processed</th>
+              <th>Skipped</th>
+              <th>Failed</th>
+              <th>Started</th>
+            </tr>
+          </thead>
+          <tbody id="runsBody">
+            <tr><td colspan="8" class="empty">Loading runs...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- Detail modal -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modalTitle">Company Details</h2>
+        <button id="closeModalBtn" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <div id="modalContent"></div>
+    </div>
+  </div>
+
+  <script>
+    let requiresApiKey = false;
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = text == null ? "" : String(text);
+      return div.innerHTML;
+    }
+
+    function safeUrl(url) {
+      if (!url) return "";
+      const trimmed = String(url).trim();
+      return (trimmed.startsWith("http://") || trimmed.startsWith("https://")) ? trimmed : "";
+    }
+
+    function badgeClass(fitCall) {
+      if (fitCall === "Strong Fit") return "badge badge-strong";
+      if (fitCall === "Possible Fit") return "badge badge-possible";
+      if (fitCall === "Weak Fit") return "badge badge-weak";
+      return "badge badge-unknown";
+    }
+
+    function showBanner(message, type = "info") {
+      const el = document.getElementById("banner");
+      el.textContent = message;
+      el.className = `banner banner-${type}`;
+    }
+
+    async function loadConfig() {
+      const res = await fetch("/api/config");
+      const cfg = await res.json();
+      requiresApiKey = Boolean(cfg.requires_api_key);
+      if (requiresApiKey) {
+        document.getElementById("apiKeyInput").classList.remove("hidden");
+      }
+
+      const pills = [
+        `DB: ${cfg.database_backend}`,
+        `Sheets: ${cfg.sheets_configured ? "connected" : "not set"}`,
+        `LLM: ${cfg.llm_configured ? cfg.gemini_model : "not set"}`,
+        `Schedule: ${cfg.scheduler_enabled ? "every " + cfg.schedule_interval_minutes + "m" : "off"}`,
+      ];
+      document.getElementById("statusPills").innerHTML = pills
+        .map(p => `<span class="pill">${escapeHtml(p)}</span>`)
+        .join("");
+    }
+
+    async function loadStats() {
+      const res = await fetch("/api/companies");
+      const data = await res.json();
+      const rows = data.companies || [];
+      document.getElementById("statTotal").textContent = rows.length;
+      document.getElementById("statStrong").textContent = rows.filter(r => r.fit_call === "Strong Fit").length;
+      document.getElementById("statPossible").textContent = rows.filter(r => r.fit_call === "Possible Fit").length;
+      document.getElementById("statWeak").textContent = rows.filter(r => r.fit_call === "Weak Fit").length;
+      document.getElementById("statUnknown").textContent = rows.filter(r => r.fit_call === "Insufficient Evidence").length;
+    }
+
+    async function loadCompanies() {
+      const fit = document.getElementById("fitFilter").value;
+      const url = fit ? `/api/companies?fit=${encodeURIComponent(fit)}` : "/api/companies";
+      const res = await fetch(url);
+      const data = await res.json();
+      const rows = data.companies || [];
+
+      document.getElementById("companyCount").textContent =
+        `${rows.length} ${rows.length === 1 ? "company" : "companies"}`;
+
+      const tbody = document.getElementById("companiesBody");
+      if (rows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="empty">No companies found yet. Add rows to your Google Sheet and click "Run Pipeline Now".</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = rows.map(c => {
+        const site = safeUrl(c.website);
+        const fitCall = c.fit_call || "Pending";
+        const conf = c.confidence != null ? `${c.confidence}% (${c.confidence_label || ""})` : "-";
+        const updated = (c.judged_at || c.updated_at || "").replace("T", " ").slice(0, 16);
+        return `
+          <tr>
+            <td>
+              <strong>${escapeHtml(c.name)}</strong>
+              ${site ? `<br><a href="${escapeHtml(site)}" target="_blank" rel="noopener noreferrer" class="small-link">${escapeHtml(c.company_key)}</a>` : ""}
+            </td>
+            <td><span class="${badgeClass(fitCall)}">${escapeHtml(fitCall)}</span></td>
+            <td>${escapeHtml(conf)}</td>
+            <td>${escapeHtml(c.signals_used != null ? c.signals_used + " / 3" : "-")}</td>
+            <td class="question-cell">${escapeHtml(c.follow_up_question || "-")}</td>
+            <td class="muted">${escapeHtml(updated)}</td>
+            <td><button class="btn btn-secondary btn-sm" onclick="openDetail(${Number(c.id)})">Details</button></td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function loadRuns() {
+      const res = await fetch("/api/runs?limit=10");
+      const data = await res.json();
+      const runs = data.runs || [];
+      const tbody = document.getElementById("runsBody");
+      if (runs.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" class="empty">No pipeline runs recorded yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = runs.map(r => {
+        const started = (r.started_at || "").replace("T", " ").slice(0, 16);
+        return `
+          <tr>
+            <td>#${escapeHtml(r.id)}</td>
+            <td>${escapeHtml(r.trigger_source)}</td>
+            <td><span class="pill">${escapeHtml(r.status)}</span></td>
+            <td>${escapeHtml(r.companies_seen)}</td>
+            <td>${escapeHtml(r.companies_processed)}</td>
+            <td>${escapeHtml(r.companies_skipped)}</td>
+            <td>${escapeHtml(r.companies_failed)}</td>
+            <td class="muted">${escapeHtml(started)}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function openDetail(id) {
+      const res = await fetch(`/api/companies/${id}`);
+      if (!res.ok) return;
+      const c = await res.json();
+      document.getElementById("modalTitle").textContent = c.name;
+
+      const evidenceHtml = (c.evidence || []).length
+        ? (c.evidence || []).map(e => {
+            const url = safeUrl(e.source_url);
+            return `<li>
+              <span class="pill">${escapeHtml(e.source)}</span>
+              ${escapeHtml(e.claim)}
+              ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="small-link">[source]</a>` : ""}
+            </li>`;
+          }).join("")
+        : `<li class="muted">No verified evidence claims recorded.</li>`;
+
+      const signalsHtml = (c.signals || []).map(s => {
+        const url = safeUrl(s.source_url);
+        return `<div class="signal-box">
+          <div class="signal-top">
+            <strong>${escapeHtml(s.signal_type)}</strong>
+            <span class="pill">${escapeHtml(s.status)}</span>
+          </div>
+          <p>${escapeHtml(s.summary)}</p>
+          ${url ? `<a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="small-link">${escapeHtml(url)}</a>` : ""}
+        </div>`;
+      }).join("");
+
+      document.getElementById("modalContent").innerHTML = `
+        <div class="modal-section">
+          <span class="${badgeClass(c.fit_call)}">${escapeHtml(c.fit_call || "Pending")}</span>
+          <span class="pill">Confidence: ${escapeHtml(c.confidence != null ? c.confidence + "% (" + c.confidence_label + ")" : "-")}</span>
+          <span class="pill">Model: ${escapeHtml(c.llm_model || "-")}</span>
+        </div>
+        <div class="modal-section">
+          <h3>Reasoning</h3>
+          <p>${escapeHtml(c.reasoning || "No reasoning yet.")}</p>
+        </div>
+        <div class="modal-section">
+          <h3>Grounded Evidence</h3>
+          <ul class="evidence-list">${evidenceHtml}</ul>
+        </div>
+        <div class="modal-section">
+          <h3>Follow-up Question</h3>
+          <p class="followup">${escapeHtml(c.follow_up_question || "-")}</p>
+        </div>
+        <div class="modal-section">
+          <h3>Raw Signals (${(c.signals || []).length})</h3>
+          <div class="signals-grid">${signalsHtml || '<p class="muted">No signals stored yet.</p>'}</div>
+        </div>
+      `;
+      document.getElementById("detailModal").classList.remove("hidden");
+    }
+
+    async function triggerRun() {
+      const btn = document.getElementById("runBtn");
+      btn.disabled = true;
+      btn.textContent = "Running...";
+      showBanner("Running pipeline (Google Sheets -> Playwright/HN/GitHub -> Gemini -> Sync back)...", "info");
+
+      const headers = { "Content-Type": "application/json" };
+      const apiKey = document.getElementById("apiKeyInput").value.trim();
+      if (apiKey) headers["X-API-Key"] = apiKey;
+
+      try {
+        const res = await fetch("/api/run", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            force: document.getElementById("forceRecheck").checked,
+            trigger_source: "dashboard",
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showBanner(data.detail || "Pipeline trigger failed.", "error");
+        } else if (data.status === "failed") {
+          showBanner(`Run failed: ${(data.errors || []).join("; ")}`, "error");
+        } else if (data.status === "already_running") {
+          showBanner(data.message, "info");
+        } else {
+          showBanner(
+            `Run #${data.run_id} ${data.status}: ${data.companies_processed} processed, ${data.companies_skipped} skipped, ${data.companies_failed} failed.`,
+            data.companies_failed > 0 ? "info" : "success"
+          );
+        }
+        await refreshAll();
+      } catch (err) {
+        showBanner("Request failed: " + err.message, "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Run Pipeline Now";
+      }
+    }
+
+    async function refreshAll() {
+      await Promise.all([loadStats(), loadCompanies(), loadRuns()]);
+    }
+
+    document.getElementById("fitFilter").addEventListener("change", loadCompanies);
+    document.getElementById("refreshBtn").addEventListener("click", refreshAll);
+    document.getElementById("runBtn").addEventListener("click", triggerRun);
+    document.getElementById("closeModalBtn").addEventListener("click", () => {
+      document.getElementById("detailModal").classList.add("hidden");
+    });
+    document.getElementById("detailModal").addEventListener("click", (e) => {
+      if (e.target.id === "detailModal") {
+        document.getElementById("detailModal").classList.add("hidden");
+      }
+    });
+
+    (async function init() {
+      await loadConfig();
+      await refreshAll();
+    })();
+  </script>
+</body>
+</html>
+

@@ -1,0 +1,50 @@
+name: Scheduled Pipeline Run
+
+on:
+  schedule:
+    # Runs automatically every 6 hours (UTC) with no human click needed.
+    - cron: "0 */6 * * *"
+  # Also allows manually running from the Actions tab if desired.
+  workflow_dispatch:
+
+jobs:
+  trigger-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger live pipeline endpoint
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          PIPELINE_API_KEY: ${{ secrets.PIPELINE_API_KEY }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "ERROR: APP_URL repository secret is not set."
+            exit 1
+          fi
+
+          # Strip any trailing slash so the URL is always clean.
+          TARGET="${APP_URL%/}/api/run"
+          echo "Triggering pipeline at $TARGET"
+
+          if [ -n "$PIPELINE_API_KEY" ]; then
+            HTTP_CODE=$(curl -sS -o response.json -w "%{http_code}" \
+              --max-time 240 \
+              -X POST "$TARGET" \
+              -H "Content-Type: application/json" \
+              -H "X-API-Key: $PIPELINE_API_KEY" \
+              -d '{"force": false, "trigger_source": "github_action"}')
+          else
+            HTTP_CODE=$(curl -sS -o response.json -w "%{http_code}" \
+              --max-time 240 \
+              -X POST "$TARGET" \
+              -H "Content-Type: application/json" \
+              -d '{"force": false, "trigger_source": "github_action"}')
+          fi
+
+          echo "HTTP status: $HTTP_CODE"
+          cat response.json
+          echo ""
+
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            exit 1
+          fi
+
